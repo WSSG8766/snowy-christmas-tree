@@ -1455,7 +1455,7 @@ seam.position.y = BOX_H - 0.04;
   let loopEvents = [], loopDur = 0;
   let playing = false, startAt = 0, startOffset = 0, uiRaf = 0;
   let bus = null, tickTimer = null, nextLoopAt = 0;
-  let audioEl = null, mode = 'synth';
+  let audioEl = null, mode = 'synth', fromUser = false;
   const hintEl = document.getElementById('hint');
   const flashEl = document.getElementById('flash');
   const playerEl = document.getElementById('player');
@@ -1932,6 +1932,61 @@ seam.position.y = BOX_H - 0.04;
     })).catch(() => false);
   }
 
+  // ===== 音乐源：内置曲子（随页面一起发布） / 用户自选文件（存进 IndexedDB） =====
+  const BUNDLED_SRC = 'assets/song.mp3';
+  const BUNDLED_NAME = '五月天 · 一颗苹果';
+
+  function ensureAudio() {
+    if (audioEl) return;
+    audioEl = new Audio();
+    audioEl.loop = true;
+    audioEl.preload = 'auto';
+    audioEl.addEventListener('loadedmetadata', () => {
+      timeEl.textContent = fmt(0) + ' / ' + fmt(totalDur());
+      paintUI();
+    });
+    audioEl.addEventListener('timeupdate', () => {
+      if (mode === 'file' && !dragging) paintUI();
+    });
+    audioEl.addEventListener('play', updateBtn);
+    audioEl.addEventListener('pause', updateBtn);
+    audioEl.addEventListener('ended', updateBtn);
+    audioEl.addEventListener('error', () => {
+      // 内置音频拉不到时退回合成音乐
+      if (mode === 'file' && !fromUser) {
+        mode = 'synth';
+        fileBtn.title = '选择本地音乐';
+        fileBtn.style.opacity = '.72';
+        if (actx) startPlayback(0);
+        paintUI();
+        updateBtn();
+      }
+    });
+  }
+
+  function playSource(src, name, autoplay, own) {
+    ensureAudio();
+    try {
+      audioEl.src = src;
+    } catch (err) {
+      return;
+    }
+    mode = 'file';
+    fromUser = !!own;
+    stopPlayback();
+    audioEl.muted = muted;
+    fileBtn.title = name || '选择本地音乐';
+    fileBtn.style.opacity = '1';
+    clrBtn.hidden = !fromUser;
+    if (autoplay) {
+      const go = audioEl.play();
+      if (go && go.catch) go.catch(() => {});
+    }
+    tickUI();
+    paintUI();
+    updateBtn();
+  }
+
   // 载入用户自己的音乐文件：切换到真实时长 / 真实进度
   function useFile(blob, name, autoplay) {
     if (!audioEl) {
@@ -1950,24 +2005,9 @@ seam.position.y = BOX_H - 0.04;
       audioEl.addEventListener('ended', updateBtn);
     }
     if (!blob) return;
-    try {
-      audioEl.src = URL.createObjectURL(blob);
-    } catch (err) {
-      return;
-    }
-    mode = 'file';
-    stopPlayback();
-    audioEl.muted = muted;
-    fileBtn.title = name || '选择本地音乐';
-    fileBtn.style.opacity = '1';
-    clrBtn.hidden = false;
-    if (autoplay) {
-      const go = audioEl.play();
-      if (go && go.catch) go.catch(() => {});
-    }
-    tickUI();
-    paintUI();
-    updateBtn();
+    let url = '';
+    try { url = URL.createObjectURL(blob); } catch (err) { return; }
+    playSource(url, name, autoplay, true);
   }
 
   function loadFile(file) {
@@ -1976,19 +2016,9 @@ seam.position.y = BOX_H - 0.04;
     dbPut({ blob: file, name: file.name, type: file.type, savedAt: Date.now() });
   }
 
-  function dropMine() {
-    if (audioEl) {
-      try { audioEl.pause(); } catch (err) {}
-      try { audioEl.removeAttribute('src'); audioEl.load(); } catch (err) {}
-    }
+  function backToBundled(autoplay) {
     dbDel();
-    mode = 'synth';
-    clrBtn.hidden = true;
-    fileBtn.title = '选择本地音乐';
-    fileBtn.style.opacity = '.72';
-    if (!actx) { initAudio(); } else { startPlayback(0); }
-    paintUI();
-    updateBtn();
+    playSource(BUNDLED_SRC, BUNDLED_NAME, autoplay, false);
   }
 
   fileBtn.addEventListener('click', (e) => {
@@ -2002,13 +2032,14 @@ seam.position.y = BOX_H - 0.04;
 
   clrBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    dropMine();
+    backToBundled(true);
   });
 
-  // 打开页面时恢复上次选的本地音乐（不自动播放，等第一次点击）
+  // 打开页面：有自选音乐用它，否则用内置那首；都不自动播放，等第一次点击
   dbGet().then((rec) => {
     if (rec && rec.blob) useFile(rec.blob, rec.name, false);
-  });
+    else playSource(BUNDLED_SRC, BUNDLED_NAME, false, false);
+  }).catch(() => {});
 
   function initAudio() {
     if (mode === 'file') {
