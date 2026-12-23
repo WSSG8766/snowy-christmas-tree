@@ -97,6 +97,13 @@
     -webkit-tap-highlight-color: transparent; outline: none;
   }
   .file:hover { opacity: 1; }
+  .clr {
+    flex: none; width: 22px; height: 22px; padding: 0; border: 0; background: none;
+    color: #e9b4a8; cursor: pointer; display: grid; place-items: center; opacity: .8;
+    -webkit-tap-highlight-color: transparent; outline: none;
+  }
+  .clr:hover { opacity: 1; color: #ff9c8a; }
+  .clr[hidden] { display: none; }
   .mute:hover { opacity: 1; }
   .mute .wave { transition: opacity .2s ease; }
   .mute.muted .wave { opacity: 0; }
@@ -136,6 +143,12 @@
       </svg>
     </button>
     <input type="file" id="fileInput" accept="audio/*" hidden>
+    <button class="clr" id="clrBtn" title="移除本地音乐，换回内置" aria-label="移除本地音乐" hidden>
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round">
+        <path d="M7 7l10 10M17 7L7 17"></path>
+      </svg>
+    </button>
     <button class="mute" id="muteBtn" aria-label="静音">
       <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1454,6 +1467,7 @@ seam.position.y = BOX_H - 0.04;
   const muteBtn = document.getElementById('muteBtn');
   const fileBtn = document.getElementById('fileBtn');
   const fileInput = document.getElementById('fileInput');
+  const clrBtn = document.getElementById('clrBtn');
   const fmt = s => {
     s = Math.max(0, Math.floor(s));
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -1879,9 +1893,47 @@ seam.position.y = BOX_H - 0.04;
     master.gain.setTargetAtTime(muted ? 0.0001 : 0.55, actx.currentTime, 0.08);
   });
 
+  // 本地音乐持久化：存进 IndexedDB，刷新后自动恢复
+  const DB_NAME = 'mstree-audio', DB_STORE = 'files';
+  function openDB() {
+    return new Promise((res, rej) => {
+      if (!window.indexedDB) { rej(new Error('no-idb')); return; }
+      const rq = indexedDB.open(DB_NAME, 1);
+      rq.onupgradeneeded = () => {
+        const db = rq.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
+      };
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror = () => rej(rq.error);
+    });
+  }
+  function dbPut(rec) {
+    return openDB().then((db) => new Promise((res, rej) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).put(rec, 'mine');
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => rej(tx.error);
+    })).catch(() => false);
+  }
+  function dbGet() {
+    return openDB().then((db) => new Promise((res, rej) => {
+      const tx = db.transaction(DB_STORE, 'readonly');
+      const rq = tx.objectStore(DB_STORE).get('mine');
+      rq.onsuccess = () => res(rq.result || null);
+      rq.onerror = () => rej(rq.error);
+    })).catch(() => null);
+  }
+  function dbDel() {
+    return openDB().then((db) => new Promise((res, rej) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).delete('mine');
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => rej(tx.error);
+    })).catch(() => false);
+  }
+
   // 载入用户自己的音乐文件：切换到真实时长 / 真实进度
-  function loadFile(file) {
-    if (!file) return;
+  function useFile(blob, name, autoplay) {
     if (!audioEl) {
       audioEl = new Audio();
       audioEl.loop = true;
@@ -1897,19 +1949,44 @@ seam.position.y = BOX_H - 0.04;
       audioEl.addEventListener('pause', updateBtn);
       audioEl.addEventListener('ended', updateBtn);
     }
+    if (!blob) return;
     try {
-      audioEl.src = URL.createObjectURL(file);
+      audioEl.src = URL.createObjectURL(blob);
     } catch (err) {
       return;
     }
     mode = 'file';
     stopPlayback();
     audioEl.muted = muted;
-    fileBtn.title = file.name;
+    fileBtn.title = name || '选择本地音乐';
     fileBtn.style.opacity = '1';
-    const go = audioEl.play();
-    if (go && go.catch) go.catch(() => {});
+    clrBtn.hidden = false;
+    if (autoplay) {
+      const go = audioEl.play();
+      if (go && go.catch) go.catch(() => {});
+    }
     tickUI();
+    paintUI();
+    updateBtn();
+  }
+
+  function loadFile(file) {
+    if (!file) return;
+    useFile(file, file.name, true);
+    dbPut({ blob: file, name: file.name, type: file.type, savedAt: Date.now() });
+  }
+
+  function dropMine() {
+    if (audioEl) {
+      try { audioEl.pause(); } catch (err) {}
+      try { audioEl.removeAttribute('src'); audioEl.load(); } catch (err) {}
+    }
+    dbDel();
+    mode = 'synth';
+    clrBtn.hidden = true;
+    fileBtn.title = '选择本地音乐';
+    fileBtn.style.opacity = '.72';
+    if (!actx) { initAudio(); } else { startPlayback(0); }
     paintUI();
     updateBtn();
   }
@@ -1921,6 +1998,16 @@ seam.position.y = BOX_H - 0.04;
   fileInput.addEventListener('change', (e) => {
     e.stopPropagation();
     loadFile(fileInput.files && fileInput.files[0]);
+  });
+
+  clrBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dropMine();
+  });
+
+  // 打开页面时恢复上次选的本地音乐（不自动播放，等第一次点击）
+  dbGet().then((rec) => {
+    if (rec && rec.blob) useFile(rec.blob, rec.name, false);
   });
 
   function initAudio() {
