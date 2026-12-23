@@ -1981,6 +1981,7 @@ seam.position.y = BOX_H - 0.04;
     if (autoplay) {
       const go = audioEl.play();
       if (go && go.catch) go.catch(() => {});
+      playerEl.classList.add('on');
     }
     tickUI();
     paintUI();
@@ -2047,6 +2048,7 @@ seam.position.y = BOX_H - 0.04;
         audioEl.muted = muted;
         const go = audioEl.play();
         if (go && go.catch) go.catch(() => {});
+        playerEl.classList.add('on');
         tickUI();
       }
       return true;
